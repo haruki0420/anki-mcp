@@ -1,0 +1,20 @@
+[Unit]
+Description=Anki Read-Only MCP Server (OAuth 2.1 Streamable HTTP)
+After=network-online.target tailscaled.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/anki-mcp
+EnvironmentFile=%h/.config/anki-mcp/auth.env
+Environment=ANKI_SYNC_DIR=%h/anki-sync
+Environment=MCP_PATH=/mcp
+Environment=MCP_HOST=127.0.0.1
+Environment=MCP_PORT=8787
+ExecStart=%h/.local/bin/uv run --project %h/anki-mcp python %h/anki-mcp/server.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+SuccessExitStatus=143
+
+[Install]
+WantedBy=default.target
