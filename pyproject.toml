@@ -1,7 +1,7 @@
 [project]
 name = "anki-mcp"
 version = "0.1.0"
-description = "Read-only Anki MCP server with OAuth 2.1 authentication and one-way AnkiWeb sync"
+description = "Anki MCP server with OAuth 2.1 authentication, AnkiWeb-priority sync, validation, and Docker support"
 requires-python = ">=3.12"
 dependencies = [
     "anki>=26.9.5",

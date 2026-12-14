@@ -50,6 +50,26 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Re
 from starlette.routing import Route, request_response
 from starlette.types import ASGIApp
 
+from anki_ops import (
+    OperationValidationError,
+    op_add_notes,
+    op_create_deck,
+    op_delete_media_file,
+    op_delete_notes,
+    op_export_apkg,
+    op_get_deck_config,
+    op_get_note,
+    op_import_apkg,
+    op_list_decks,
+    op_list_notetypes,
+    op_list_tags,
+    op_move_cards,
+    op_retrieve_media_file,
+    op_set_card_state,
+    op_store_media_file,
+    op_update_note,
+    op_update_tags,
+)
 from oauth_provider import (
     MAX_CLIENT_NAME_LEN,
     LoginRateLimiter,
@@ -62,9 +82,11 @@ from snapshot import (
     read_sync_status,
 )
 from sync_worker import (
+    COL_PATH as DEFAULT_COL_PATH,
     SNAPSHOT_PATH as DEFAULT_SNAPSHOT_PATH,
     STATUS_PATH as DEFAULT_STATUS_PATH,
     run_sync as default_run_sync,
+    run_write_transaction as default_run_write_transaction,
 )
 
 JST = timezone(timedelta(hours=9))
@@ -86,7 +108,23 @@ READ_ONLY_ANNOTATIONS = ToolAnnotations(
     open_world_hint=False,
 )
 
-VALID_SCOPES = ["anki:read", "claudeai", "openid", "profile", "offline_access"]
+WRITE_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=False,
+    idempotent_hint=False,
+    open_world_hint=False,
+)
+
+DESTRUCTIVE_ANNOTATIONS = ToolAnnotations(
+    read_only_hint=False,
+    destructive_hint=True,
+    idempotent_hint=False,
+    open_world_hint=False,
+)
+
+VALID_SCOPES = ["anki:read", "anki:write", "claudeai", "openid", "profile", "offline_access"]
+
+_AUTH_LOGGER = logging.getLogger("anki-mcp.oauth")
 
 _NO_STORE_HEADERS = {
     "Cache-Control": "no-store",
@@ -309,7 +347,7 @@ def _render_login_html(
   .err {{ color: #cf222e; background: #ffebe9; border: 1px solid #ff8182; border-radius: 6px; padding: 8px 10px; font-size: 13px; }}
   label {{ display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; }}
   input[type="password"] {{ width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #d0d7de; border-radius: 6px; font-size: 14px; }}
-  .actions {{ display: flex; gap: 10px; margin-top: 16px; }}
+  .actions {{ display: flex; flex-direction: row-reverse; gap: 10px; margin-top: 16px; }}
   button {{ flex: 1; padding: 9px 12px; border-radius: 6px; font-size: 14px; cursor: pointer; border: 1px solid #d0d7de; }}
   button.primary {{ background: #1f883d; color: #fff; border-color: #1f883d; font-weight: 600; }}
   button.secondary {{ background: #f6f8fa; color: #1f2328; }}
@@ -318,7 +356,7 @@ def _render_login_html(
 <body>
   <div class="card">
     <h1>Anki MCP へのアクセス許可</h1>
-    <p>読み取り専用（学習予定・履歴・カード検索）の接続リクエストです。</p>
+    <p>Anki コレクションの参照・編集（AnkiWeb 優先同期）の接続リクエストです。</p>
     <div class="meta">
       <div>クライアント: {html.escape(display_client)}</div>
       <div>要求スコープ: {html.escape(scope_text)}</div>
@@ -330,8 +368,8 @@ def _render_login_html(
       <label for="password">パスワード</label>
       <input id="password" name="password" type="password" autocomplete="current-password" autofocus>
       <div class="actions">
-        <button type="submit" name="action" value="deny" class="secondary">拒否</button>
         <button type="submit" name="action" value="approve" class="primary">許可</button>
+        <button type="submit" name="action" value="deny" class="secondary">拒否</button>
       </div>
     </form>
   </div>
@@ -369,7 +407,9 @@ def create_mcp_server(
     oauth_db_path: Path | None = None,
     snapshot_path: Path | None = None,
     status_path: Path | None = None,
+    col_path: Path | None = None,
     sync_fn: Callable[..., dict[str, Any]] | None = None,
+    write_tx_fn: Callable[..., dict[str, Any]] | None = None,
 ) -> MCPServer:
     eff_issuer = (
         issuer_url
@@ -386,7 +426,18 @@ def create_mcp_server(
     eff_oauth_db = oauth_db_path or DEFAULT_OAUTH_DB_PATH
     eff_snapshot = snapshot_path or DEFAULT_SNAPSHOT_PATH
     eff_status = status_path or DEFAULT_STATUS_PATH
+    eff_col = col_path or DEFAULT_COL_PATH
+    eff_media_dir = eff_col.parent / "collection.media"
     eff_sync_fn = sync_fn or default_run_sync
+    eff_write_tx_fn = write_tx_fn or (
+        lambda mutator, **kwargs: default_run_write_transaction(
+            mutator,
+            col_path=eff_col,
+            snapshot_path=eff_snapshot,
+            status_path=eff_status,
+            **kwargs,
+        )
+    )
 
     read_lock = threading.Lock()
     rate_limiter = LoginRateLimiter()
@@ -413,8 +464,11 @@ def create_mcp_server(
     mcp = MCPServer(
         name="anki-mcp",
         instructions=(
-            "Read-only Anki MCP server backed by periodic AnkiWeb snapshot "
-            "(conflicts auto-resolve in favor of AnkiWeb)."
+            "Anki MCP server backed by AnkiWeb-priority sync and isolated read snapshots. "
+            "Periodic sync is one-way from AnkiWeb; write tools perform pre-sync, mutate, post-sync "
+            "with automatic rollback on error (never full-upload). "
+            "For math/science cards, use Anki MathJax '\\(...\\)' / '\\[...\\]' instead of '$...$'. "
+            "Always set dry_run=true to preview before large or destructive changes."
         ),
         auth_server_provider=oauth_provider,
         auth=auth_settings,
@@ -423,6 +477,8 @@ def create_mcp_server(
     mcp._anki_resource_url = eff_resource  # type: ignore[attr-defined]
     mcp._anki_oauth_provider = oauth_provider  # type: ignore[attr-defined]
     mcp._anki_auth_settings = auth_settings  # type: ignore[attr-defined]
+    mcp._anki_status_path = eff_status  # type: ignore[attr-defined]
+    mcp._anki_sync_fn = eff_sync_fn  # type: ignore[attr-defined]
 
     def _ensure_snapshot(
         force_sync: bool = False, force_full_download: bool = False
@@ -581,6 +637,7 @@ def create_mcp_server(
             )
 
         if not csrf_token or not hmac.compare_digest(csrf_token, pending.csrf_token):
+            _AUTH_LOGGER.warning("OAuth login failed client_id=%s reason=csrf_mismatch", pending.client_id)
             return HTMLResponse(
                 _render_simple_error_html(
                     "不正なリクエストです",
@@ -595,14 +652,17 @@ def create_mcp_server(
                 oauth_provider.complete_pending_auth, req_id, False
             )
             if not redirect_url:
+                _AUTH_LOGGER.warning("OAuth login failed client_id=%s reason=expired_on_deny", pending.client_id)
                 return HTMLResponse(
                     _render_simple_error_html("期限切れです", "もう一度やり直してください。"),
                     status_code=400,
                     headers=_SECURITY_HEADERS,
                 )
+            _AUTH_LOGGER.info("OAuth login decision client_id=%s action=deny", pending.client_id)
             return RedirectResponse(redirect_url, status_code=302, headers=_SECURITY_HEADERS)
 
         if action != "approve":
+            _AUTH_LOGGER.warning("OAuth login failed client_id=%s reason=invalid_action", pending.client_id)
             return HTMLResponse(
                 _render_simple_error_html("不正な操作です", "無効なリクエストです。"),
                 status_code=400,
@@ -611,6 +671,7 @@ def create_mcp_server(
 
         client_key = _extract_client_ip(request)
         if rate_limiter.is_blocked(client_key):
+            _AUTH_LOGGER.warning("OAuth login failed client_id=%s reason=rate_limited", pending.client_id)
             return HTMLResponse(
                 _render_simple_error_html(
                     "試行回数の上限に達しました",
@@ -629,6 +690,7 @@ def create_mcp_server(
                 oauth_provider.record_pending_login_failure, req_id
             )
             if invalidated:
+                _AUTH_LOGGER.warning("OAuth login failed client_id=%s reason=max_attempts_invalidated", pending.client_id)
                 return HTMLResponse(
                     _render_simple_error_html(
                         "認可リクエストが無効になりました",
@@ -637,6 +699,7 @@ def create_mcp_server(
                     status_code=401,
                     headers=_SECURITY_HEADERS,
                 )
+            _AUTH_LOGGER.warning("OAuth login failed client_id=%s reason=bad_password", pending.client_id)
             body = _render_login_html(
                 req_id=pending.req_id,
                 csrf_token=pending.csrf_token,
@@ -651,11 +714,13 @@ def create_mcp_server(
             oauth_provider.complete_pending_auth, req_id, True
         )
         if not redirect_url:
+            _AUTH_LOGGER.warning("OAuth login failed client_id=%s reason=expired_on_approve", pending.client_id)
             return HTMLResponse(
                 _render_simple_error_html("期限切れです", "もう一度やり直してください。"),
                 status_code=400,
                 headers=_SECURITY_HEADERS,
             )
+        _AUTH_LOGGER.info("OAuth login decision client_id=%s action=approve", pending.client_id)
         return RedirectResponse(redirect_url, status_code=302, headers=_SECURITY_HEADERS)
 
     @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
@@ -983,6 +1048,276 @@ def create_mcp_server(
             ensure_ascii=False,
         )
 
+    # ------------------------------------------------------------------
+    # Extended read tools (AnkiConnect-compatible inspection)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+    def list_decks() -> str:
+        """List all Anki decks with IDs and current due counts."""
+        sync_info = _ensure_snapshot()
+        if not eff_snapshot.exists():
+            return json.dumps({"error": "snapshot.anki2 not found", **sync_info}, ensure_ascii=False)
+        with read_lock, open_anki_collection_copy(eff_snapshot) as col:
+            return json.dumps({**op_list_decks(col), **sync_info}, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+    def get_deck_config(deck: str) -> str:
+        """Get Anki deck configuration (new/review limits, FSRS/steps settings) for a deck."""
+        sync_info = _ensure_snapshot()
+        if not eff_snapshot.exists():
+            return json.dumps({"error": "snapshot.anki2 not found", **sync_info}, ensure_ascii=False)
+        try:
+            with read_lock, open_anki_collection_copy(eff_snapshot) as col:
+                return json.dumps({**op_get_deck_config(col, deck), **sync_info}, ensure_ascii=False, indent=2)
+        except OperationValidationError as exc:
+            return json.dumps({"ok": False, "errors": exc.errors}, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+    def list_notetypes() -> str:
+        """List all Anki note types with their exact field names and template names."""
+        sync_info = _ensure_snapshot()
+        if not eff_snapshot.exists():
+            return json.dumps({"error": "snapshot.anki2 not found", **sync_info}, ensure_ascii=False)
+        with read_lock, open_anki_collection_copy(eff_snapshot) as col:
+            return json.dumps({**op_list_notetypes(col), **sync_info}, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+    def get_note(note_id: int) -> str:
+        """Get full raw fields, tags, and card states for a single Anki note ID."""
+        sync_info = _ensure_snapshot()
+        if not eff_snapshot.exists():
+            return json.dumps({"error": "snapshot.anki2 not found", **sync_info}, ensure_ascii=False)
+        try:
+            with read_lock, open_anki_collection_copy(eff_snapshot) as col:
+                return json.dumps({**op_get_note(col, note_id), **sync_info}, ensure_ascii=False, indent=2)
+        except OperationValidationError as exc:
+            return json.dumps({"ok": False, "errors": exc.errors}, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+    def list_tags() -> str:
+        """List all tags present in the Anki collection."""
+        sync_info = _ensure_snapshot()
+        if not eff_snapshot.exists():
+            return json.dumps({"error": "snapshot.anki2 not found", **sync_info}, ensure_ascii=False)
+        with read_lock, open_anki_collection_copy(eff_snapshot) as col:
+            return json.dumps({**op_list_tags(col), **sync_info}, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+    def retrieve_media_file(filename: str) -> str:
+        """Retrieve a media file from Anki collection.media as base64."""
+        try:
+            return json.dumps(op_retrieve_media_file(eff_media_dir, filename), ensure_ascii=False)
+        except OperationValidationError as exc:
+            return json.dumps({"ok": False, "errors": exc.errors}, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=READ_ONLY_ANNOTATIONS)
+    def export_apkg(
+        deck: str = "",
+        include_scheduling: bool = False,
+        include_media: bool = False,
+    ) -> str:
+        """Export an Anki deck (or whole collection) as a base64-encoded .apkg package."""
+        sync_info = _ensure_snapshot()
+        if not eff_snapshot.exists():
+            return json.dumps({"error": "snapshot.anki2 not found", **sync_info}, ensure_ascii=False)
+        try:
+            with read_lock, open_anki_collection_copy(eff_snapshot) as col:
+                return json.dumps(
+                    op_export_apkg(
+                        col,
+                        deck=deck or None,
+                        include_scheduling=include_scheduling,
+                        include_media=include_media,
+                    ),
+                    ensure_ascii=False,
+                )
+        except OperationValidationError as exc:
+            return json.dumps({"ok": False, "errors": exc.errors}, ensure_ascii=False, indent=2)
+
+    # ------------------------------------------------------------------
+    # Write tools (AnkiWeb-priority pre-sync -> mutate -> post-sync + rollback)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(annotations=WRITE_ANNOTATIONS)
+    def create_deck(name: str, dry_run: bool = False) -> str:
+        """Create a new Anki deck (supports 'Parent::Child' nesting) and sync to AnkiWeb."""
+        res = eff_write_tx_fn(
+            lambda col: op_create_deck(col, name=name, dry_run=dry_run),
+            dry_run=dry_run,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=WRITE_ANNOTATIONS)
+    def add_notes(
+        notes: list[dict[str, Any]],
+        create_deck_if_missing: bool = False,
+        allow_duplicate: bool = False,
+        dry_run: bool = False,
+    ) -> str:
+        """Add one or more Anki notes with validation and AnkiWeb-priority sync.
+
+        Each item in notes must have: {"deck": str, "notetype": str, "fields": dict[str, str], "tags": list[str] (optional)}.
+        For math/science cards, use Anki MathJax '\\(...\\)' or '\\[...\\]' instead of '$...$'.
+        Strict weak-point note types require non-empty '出典' and valid '科目'.
+        Use dry_run=true to preview validation results and warnings without writing.
+        """
+        res = eff_write_tx_fn(
+            lambda col: op_add_notes(
+                col,
+                notes=notes,
+                create_deck_if_missing=create_deck_if_missing,
+                allow_duplicate=allow_duplicate,
+                dry_run=dry_run,
+            ),
+            dry_run=dry_run,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=WRITE_ANNOTATIONS)
+    def update_note(
+        note_id: int,
+        fields: dict[str, str] | None = None,
+        tags: list[str] | None = None,
+        dry_run: bool = False,
+    ) -> str:
+        """Update fields and/or replace tags on an existing Anki note and sync to AnkiWeb."""
+        res = eff_write_tx_fn(
+            lambda col: op_update_note(
+                col,
+                note_id=note_id,
+                fields=fields,
+                tags=tags,
+                dry_run=dry_run,
+            ),
+            dry_run=dry_run,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=DESTRUCTIVE_ANNOTATIONS)
+    def delete_notes(
+        note_ids: list[int],
+        confirm: bool = False,
+        dry_run: bool = False,
+    ) -> str:
+        """Delete Anki notes by ID. Requires confirm=true (use dry_run=true first to preview)."""
+        res = eff_write_tx_fn(
+            lambda col: op_delete_notes(
+                col,
+                note_ids=note_ids,
+                confirm=confirm,
+                dry_run=dry_run,
+            ),
+            dry_run=dry_run,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=WRITE_ANNOTATIONS)
+    def move_cards(
+        card_ids: list[int],
+        deck: str,
+        create_deck_if_missing: bool = False,
+        dry_run: bool = False,
+    ) -> str:
+        """Move one or more Anki cards to a target deck and sync to AnkiWeb."""
+        res = eff_write_tx_fn(
+            lambda col: op_move_cards(
+                col,
+                card_ids=card_ids,
+                deck=deck,
+                create_deck_if_missing=create_deck_if_missing,
+                dry_run=dry_run,
+            ),
+            dry_run=dry_run,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=WRITE_ANNOTATIONS)
+    def set_card_state(
+        card_ids: list[int],
+        action: Literal["suspend", "unsuspend", "bury", "unbury"],
+        dry_run: bool = False,
+    ) -> str:
+        """Suspend, unsuspend, bury, or unbury Anki cards and sync to AnkiWeb."""
+        res = eff_write_tx_fn(
+            lambda col: op_set_card_state(
+                col,
+                card_ids=card_ids,
+                action=action,
+                dry_run=dry_run,
+            ),
+            dry_run=dry_run,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=WRITE_ANNOTATIONS)
+    def update_tags(
+        note_ids: list[int],
+        add_tags: list[str] | None = None,
+        remove_tags: list[str] | None = None,
+        dry_run: bool = False,
+    ) -> str:
+        """Add and/or remove tags across one or more Anki notes and sync to AnkiWeb."""
+        res = eff_write_tx_fn(
+            lambda col: op_update_tags(
+                col,
+                note_ids=note_ids,
+                add_tags=add_tags,
+                remove_tags=remove_tags,
+                dry_run=dry_run,
+            ),
+            dry_run=dry_run,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=WRITE_ANNOTATIONS)
+    def store_media_file(
+        filename: str,
+        data_base64: str,
+        dry_run: bool = False,
+    ) -> str:
+        """Store a base64-encoded media file into collection.media and sync media to AnkiWeb."""
+        res = eff_write_tx_fn(
+            lambda col: op_store_media_file(
+                col,
+                filename=filename,
+                data_base64=data_base64,
+                dry_run=dry_run,
+            ),
+            dry_run=dry_run,
+            sync_media=True,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=DESTRUCTIVE_ANNOTATIONS)
+    def delete_media_file(
+        filename: str,
+        confirm: bool = False,
+        dry_run: bool = False,
+    ) -> str:
+        """Delete a media file from collection.media (requires confirm=true) and sync media."""
+        res = eff_write_tx_fn(
+            lambda col: op_delete_media_file(
+                col,
+                filename=filename,
+                confirm=confirm,
+                dry_run=dry_run,
+            ),
+            dry_run=dry_run,
+            sync_media=True,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=WRITE_ANNOTATIONS)
+    def import_apkg(data_base64: str, dry_run: bool = False) -> str:
+        """Import a base64-encoded .apkg package into Anki and sync to AnkiWeb."""
+        res = eff_write_tx_fn(
+            lambda col: op_import_apkg(col, data_base64=data_base64, dry_run=dry_run),
+            dry_run=dry_run,
+            sync_media=True,
+        )
+        return json.dumps(res, ensure_ascii=False, indent=2)
+
     return mcp
 
 
@@ -1231,7 +1566,7 @@ def build_http_app(
     prm_payload = {
         "resource": eff_resource,
         "authorization_servers": [eff_issuer],
-        "scopes_supported": ["anki:read"],
+        "scopes_supported": ["anki:read", "anki:write"],
         "bearer_methods_supported": ["header"],
     }
     asm_payload = {
@@ -1240,7 +1575,7 @@ def build_http_app(
         "token_endpoint": f"{eff_issuer}{TOKEN_PATH}",
         "registration_endpoint": f"{eff_issuer}{REGISTRATION_PATH}",
         "revocation_endpoint": f"{eff_issuer}{REVOCATION_PATH}",
-        "scopes_supported": ["anki:read"],
+        "scopes_supported": ["anki:read", "anki:write"],
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "token_endpoint_auth_methods_supported": [
@@ -1307,7 +1642,14 @@ def build_http_app(
             continue
         updated_routes.append(route)
 
+    eff_status_path: Path = getattr(mcp, "_anki_status_path", DEFAULT_STATUS_PATH)
+
+    async def handle_healthz(_request: Request) -> Response:
+        st = read_sync_status(eff_status_path)
+        return JSONResponse({"ok": True, **st}, headers=_NO_STORE_HEADERS)
+
     custom_wk_routes = [
+        Route("/healthz", endpoint=handle_healthz, methods=["GET"]),
         Route(
             "/.well-known/oauth-protected-resource",
             endpoint=_auth_cors(request_response(handle_prm), ["GET", "OPTIONS"]),
@@ -1348,6 +1690,37 @@ def build_http_app(
     return app
 
 
+def _start_periodic_sync_thread(
+    sync_fn: Callable[..., dict[str, Any]],
+    interval_sec: int,
+) -> threading.Event:
+    stop_event = threading.Event()
+    if interval_sec <= 0:
+        return stop_event
+
+    logger = logging.getLogger("anki-mcp.sync")
+
+    def _loop() -> None:
+        logger.info("Periodic one-way AnkiWeb sync thread started (interval=%ds)", interval_sec)
+        # Initial sync shortly after startup so container boots with fresh snapshot
+        if not stop_event.wait(5):
+            try:
+                res = sync_fn()
+                logger.info("Initial periodic sync finished: mode=%s err=%s", res.get("sync_mode"), res.get("sync_error"))
+            except Exception as exc:
+                logger.warning("Initial periodic sync failed: %s", exc)
+        while not stop_event.wait(interval_sec):
+            try:
+                res = sync_fn()
+                logger.info("Periodic sync finished: mode=%s err=%s", res.get("sync_mode"), res.get("sync_error"))
+            except Exception as exc:
+                logger.warning("Periodic sync failed: %s", exc)
+
+    t = threading.Thread(target=_loop, name="anki-periodic-sync", daemon=True)
+    t.start()
+    return stop_event
+
+
 def main() -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -1356,6 +1729,7 @@ def main() -> None:
     mcp_path = os.environ.get("MCP_PATH", "/mcp")
     host = os.environ.get("MCP_HOST", "127.0.0.1")
     port = int(os.environ.get("MCP_PORT", "8787"))
+    sync_interval = int(os.environ.get("ANKI_MCP_SYNC_INTERVAL_SEC", "0"))
     mcp = create_mcp_server()
     app = build_http_app(
         mcp,
@@ -1363,7 +1737,11 @@ def main() -> None:
         transport_security=build_transport_security(),
         host=host,
     )
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    stop_event = _start_periodic_sync_thread(default_run_sync, sync_interval)
+    try:
+        uvicorn.run(app, host=host, port=port, log_level="info")
+    finally:
+        stop_event.set()
 
 
 if __name__ == "__main__":

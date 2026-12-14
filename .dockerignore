@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+.pytest_cache
+__pycache__
+*.pyc
+.env
+*.env
+auth.json
+*.sqlite3
+*.sqlite3-*
+*.anki2
+*.anki2-*
+tests
+systemd

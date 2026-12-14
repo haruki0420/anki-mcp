@@ -1,0 +1,22 @@
+services:
+  anki-mcp:
+    build: .
+    container_name: anki-mcp
+    restart: unless-stopped
+    user: "${ANKI_UID:-1000}:${ANKI_GID:-1000}"
+    env_file:
+      - .env
+    environment:
+      MCP_HOST: "0.0.0.0"
+      MCP_PORT: "8787"
+      MCP_PATH: "/mcp"
+      ANKI_SYNC_DIR: "/data/anki-sync"
+      ANKI_MCP_DATA_DIR: "/data/oauth"
+      ANKI_MCP_CACHE_DIR: "/data/cache"
+      ANKI_MCP_SYNC_INTERVAL_SEC: "${ANKI_MCP_SYNC_INTERVAL_SEC:-300}"
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - "${HOST_ANKI_SYNC_DIR:-/home/youruser/anki-sync}:/data/anki-sync"
+      - "${HOST_ANKI_OAUTH_DIR:-/home/youruser/.local/share/anki-mcp}:/data/oauth"
+      - "${HOST_ANKI_CACHE_DIR:-/home/youruser/.cache/anki-mcp}:/data/cache"

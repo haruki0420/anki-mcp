@@ -1,201 +1,98 @@
 # anki-mcp
 
-Ankiの学習状況を、読み取り専用のMCP（Model Context Protocol）サーバーとして公開するための個人用プロジェクトです。
+Ankiの学習状況の参照と、AnkiWeb優先の安全なカード・デッキ操作をMCP（Model Context Protocol）サーバーとして公開するための個人用プロジェクトです。
 
-AnkiWebからローカルへ一方向同期したコレクションのスナップショットを読み取り、期限カード数、学習履歴、苦手カード、カード検索などをStreamable HTTP経由で提供します。MCPクライアントからの認証にはOAuth 2.1を使用します。
+Streamable HTTP + OAuth 2.1認証に対応し、ChatGPT・Claude・Gemini・OpenMausBot等の外部AIクライアントから接続できます。
 
 ## 特徴
 
-- **読み取り専用**
-  MCPツールはAnkiコレクションを変更しません。同期時もAnkiWeb側を正とし、ローカルからAnkiWebへアップロードしません。
-- **Stateless Streamable HTTP**
-  `POST` / `GET` / `DELETE /mcp` を提供します。サーバー再起動でインメモリセッションに依存しません。
-- **OAuth 2.1認証**
-  Authorization Code Flow、PKCE（`S256`）、動的クライアント登録、トークン失効、refresh tokenに対応します。
-- **定期同期とスナップショット**
-  systemd timerでAnkiWebから定期的に同期し、MCPサーバーは同期用DBではなく分離されたSQLiteスナップショットを読みます。
-- **外部AIクライアント対応**
-  ChatGPT、Claude、GeminiなどのMCP／コネクタ機能から接続することを想定しています。
-
-## 構成
-
-```text
-AnkiWeb
-   │
-   │ 一方向同期（ダウンロードのみ）
-   ▼
-sync_worker.py
-   │
-   ├── ~/anki-sync/data/collection.anki2
-   └── ~/.cache/anki-mcp/snapshot.anki2
-                         │
-                         │ 読み取り専用
-                         ▼
-                    server.py
-                         │
-                    OAuth 2.1
-                         │
-                         ▼
-                   MCPクライアント
-```
-
-### 同期ワーカー（`sync_worker.py`）
-
-- `anki-sync.timer` により5分ごとに実行されます。
-- `~/.cache/anki-mcp/sync.lock` で排他ロックを取得し、同時実行を防ぎます。
-- AnkiWebから `~/anki-sync/data/collection.anki2` へ同期します。
-- 競合時やフル同期時もアップロードせず、AnkiWeb側の内容を優先します。
-- 同期後、SQLite Online Backup APIを使って `~/.cache/anki-mcp/snapshot.anki2` を作成します。
-- 同期結果は `~/.cache/anki-mcp/sync_status.json` に記録されます。
-
-### スナップショット読み取り（`snapshot.py`）
-
-- MCPツールは同期用DBを直接開かず、スナップショットだけを読みます。
-- SQLite接続は `mode=ro` を使用します。
-- 必要に応じて一時コピーを作り、同期処理と読み取り処理が干渉しないようにします。
-
-### MCP／OAuthサーバー（`server.py`、`oauth_provider.py`）
-
-- MCPエンドポイントは `/mcp` です。
-- OAuth 2.1 Authorization Code FlowとPKCE（`S256`）を実装しています。
-- RFC 7591の動的クライアント登録に対応します。redirect URIはHTTPS、またはloopbackのHTTPだけを許可します。
-- RFC 8414／RFC 9728のdiscovery endpointを提供します。
-- RFC 8707の `resource` パラメータを検証します。
-- RFC 7009のトークン失効に対応します。
-- クライアント認証方式として `none`、`client_secret_post`、`client_secret_basic` をサポートします。
-- OAuthクライアントとトークンはSQLiteへ永続化され、refresh tokenを再利用できます。
+- **AnkiWeb優先のハイブリッド同期**
+  - 普段の定期同期（5分間隔）はAnkiWeb→ローカルの**一方向ダウンロード専用**（競合時は自動でAnkiWeb側を採用）。
+  - 書き込みツール実行時のみ、排他ロック（`sync.lock`）下で **ローカルDB一時退避 → 事前同期 → 変更適用 → 事後同期 → スナップショット更新** を実行します。
+  - `FULL_UPLOAD` は一切実行せず、バリデーション違反・事後同期エラー・フル同期要求が発生した場合は**即座に退避DBへロールバック**します。
+- **3段階バリデーション + `dry_run`**
+  - **拒否（Error）**：存在しないデッキ/ノートタイプ/フィールド、空の主フィールド、Cloze記法欠落、危険なHTML、重複ノート、専用ノートタイプ（`例題カード` 等）での `出典` 空欄・`科目` 不正、数学/理科カードでの `$...$` / `$$...$$` 記法（Anki標準のMathJax `\(...\)` / `\[...\]` を強制）、削除時の `confirm=true` 未指定。
+  - **警告（Warning）**：長文フィールド（300文字超）、既存英語デッキ（LEAP/Vintage等）との類似候補、番号の無い緩い出典。
+  - **事前検証（`dry_run=true`）**：全書き込みツールでDB変更・同期をせずに検証結果とプレビューを確認可能。
+- **`.env` ハイブリッドログイン**
+  - 通常時は発行済み `auth.json`（`hkey`）を使用。
+  - 初回起動時（`auth.json` 未作成）または認証切れ時のみ、`.env` の `ANKIWEB_USER` / `ANKIWEB_PASSWORD` で自動ログインして `auth.json` を再発行します。
+- **Docker Compose 常駐 & 自動アップグレード対応**
+  - 1コンテナで MCP HTTP サーバー（`/mcp`、`/healthz`）と5分定期一方向同期を完結。
+  - `uv.lock` 固定ビルド＋週次 GitHub Actions（`.github/workflows/upgrade-anki.yml`）およびローカル用 `./scripts/upgrade.sh` でテスト通過後に安全に `anki` ライブラリを更新。
 
 ## 公開ツール
 
+### 読み取り系（スナップショットから安全に参照）
+
 | ツール | 内容 |
 | --- | --- |
-| `get_anki_status` | 新規・学習中・復習の期限カード数と、デッキ別の内訳を返す |
-| `get_study_activity` | 日別の復習回数、学習時間、Again回数、正答率を返す |
-| `get_trouble_cards` | lapse回数が多いカードを返す。デッキ指定も可能 |
-| `search_cards` | Ankiの検索クエリでカードを検索する |
-| `search` | ChatGPTコネクタ互換の検索ツール |
-| `fetch` | ChatGPTコネクタ互換の文書取得ツール |
+| `get_anki_status` | 新規・学習中・復習の期限カード数とデッキ別内訳 |
+| `get_study_activity` | 日別の復習回数、学習時間、Again回数、正答率 |
+| `get_trouble_cards` | lapse回数が多いカードを返す（デッキ絞り込み可） |
+| `search_cards` | Anki検索クエリでカードを検索 |
+| `search` / `fetch` | ChatGPTコネクタ互換の検索・詳細取得 |
+| `list_decks` / `get_deck_config` | デッキ一覧とデッキ設定（上限・FSRS等）を取得 |
+| `list_notetypes` | ノートタイプ一覧とフィールド・テンプレート定義を取得 |
+| `get_note` | 指定ノートIDの全フィールド・タグ・カード状態を取得 |
+| `list_tags` | コレクション内の全タグ一覧を取得 |
+| `retrieve_media_file` | `collection.media` からメディアをbase64で取得 |
+| `export_apkg` | 指定デッキまたは全体を `.apkg`（base64）で書き出し |
 
-すべてのツールは読み取り専用です。
+### 書き込み系（AnkiWeb優先トランザクション・すべて `dry_run` 対応）
 
-## セットアップ
-
-### 前提条件
-
-- Python 3.12以上
-- `uv`
-- AnkiWebへログイン済みのローカル同期環境
-  - 既定では `~/anki-sync` を使用します。
-  - AnkiWebの認証情報やコレクションDBは、このリポジトリには含まれません。
-
-### 1. 依存関係をインストールする
-
-```bash
-uv sync --dev
-```
-
-### 2. 認証設定を作成する
-
-`.env.example` を `~/.config/anki-mcp/auth.env` へコピーし、権限を600にします。
-
-```bash
-mkdir -p ~/.config/anki-mcp
-cp .env.example ~/.config/anki-mcp/auth.env
-chmod 600 ~/.config/anki-mcp/auth.env
-```
-
-`auth.env` の各項目を、実際に公開するホスト名に合わせて変更します。
-
-| 環境変数 | 内容 |
+| ツール | 内容 |
 | --- | --- |
-| `ANKI_MCP_ISSUER_URL` | OAuth issuerの公開URL |
-| `ANKI_MCP_RESOURCE_URL` | MCPリソースの公開URL。通常はissuer URL + `/mcp` |
-| `ANKI_MCP_PASSWORD_HASH` | OAuthログイン用パスワードのscryptハッシュ |
-| `ANKI_MCP_ALLOWED_HOSTS` | 許可するHostヘッダー。カンマ区切り |
-| `ANKI_MCP_ALLOWED_ORIGINS` | 許可するOrigin。カンマ区切り |
+| `create_deck` | デッキ作成（`親::子` の階層指定に対応） |
+| `add_notes` | 1件〜複数件のノート一括追加（3段階バリデーション付き） |
+| `update_note` | 既存ノートのフィールド・タグ更新 |
+| `delete_notes` | ノート削除（`confirm=true` 必須） |
+| `move_cards` | カードのデッキ移動 |
+| `set_card_state` | カードの `suspend` / `unsuspend` / `bury` / `unbury` |
+| `update_tags` | 複数ノートへのタグ一括追加・削除 |
+| `store_media_file` / `delete_media_file` | メディア保存・削除（`sync_media` 連動） |
+| `import_apkg` | base64形式の `.apkg` インポート |
 
-パスワードハッシュは次のコマンドで生成します。
+## Docker での起動手順
+
+### 1. `.env` を作成する
 
 ```bash
-uv run python set_password.py
+cp .env.example .env
+chmod 600 .env
 ```
 
-生成された値を `ANKI_MCP_PASSWORD_HASH` に設定してください。パスワードやハッシュをGitへコミットしないでください。
+`.env` に公開URL、OAuthパスワードハッシュ（`uv run python set_password.py` で生成）、必要に応じて `ANKIWEB_USER` / `ANKIWEB_PASSWORD` を設定します。
 
-### 3. テストを実行する
+### 2. ビルドして起動する
 
 ```bash
+docker compose up -d --build
+docker compose ps
+curl -s http://127.0.0.1:8787/healthz
+```
+
+コンテナは `127.0.0.1:8787` のみで待ち受けるため、既存の Tailscale Funnel やリバースプロキシをそのまま接続できます。
+
+## テストと `anki` ライブラリの更新
+
+```bash
+# テスト実行
 uv run pytest -v
+
+# anki ライブラリをテスト通過後に安全に更新・再ビルド
+./scripts/upgrade.sh
 ```
 
-### 4. systemdユーザーサービスとして実行する
-
-`systemd/` にあるunitファイルを `~/.config/systemd/user/` へコピーします。
-
-```bash
-mkdir -p ~/.config/systemd/user
-cp systemd/anki-mcp.service ~/.config/systemd/user/
-cp systemd/anki-sync.service ~/.config/systemd/user/
-cp systemd/anki-sync.timer ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now anki-sync.timer
-systemctl --user enable --now anki-mcp.service
-```
-
-状態確認：
-
-```bash
-systemctl --user status anki-mcp.service
-systemctl --user list-timers anki-sync.timer
-journalctl --user -u anki-mcp.service -f
-journalctl --user -u anki-sync.service -n 50
-```
-
-既定ではMCPサーバーは `127.0.0.1:8787` で待ち受けます。外部AIクライアントから接続する場合は、Tailscale Funnel、Cloudflare Tunnel、リバースプロキシなどを使ってHTTPSで公開し、`auth.env` のissuer URL、resource URL、許可Host／Originを公開URLに合わせてください。
-
-## 主なファイルとディレクトリ
+## 主なファイル
 
 | パス | 内容 |
 | --- | --- |
-| `server.py` | MCPツールとHTTPサーバー |
-| `oauth_provider.py` | OAuth 2.1プロバイダー |
-| `sync_worker.py` | AnkiWeb一方向同期とスナップショット作成 |
-| `snapshot.py` | スナップショットDBの読み取り |
-| `set_password.py` | OAuthログイン用パスワードハッシュ生成 |
-| `systemd/` | systemdユーザーサービスとtimerのテンプレート |
-| `tests/test_server.py` | サーバーのテスト |
-| `~/.config/anki-mcp/auth.env` | 公開URL、許可Host／Origin、パスワードハッシュ |
-| `~/.cache/anki-mcp/snapshot.anki2` | MCPが読むAnkiコレクションのスナップショット |
-| `~/.cache/anki-mcp/sync_status.json` | 最終同期状態 |
-| `~/.local/share/anki-mcp/oauth.sqlite3` | OAuthクライアントとトークンの保存先 |
-
-## セキュリティ上の注意
-
-- このサーバーは読み取り専用ですが、カード内容や学習履歴を外部クライアントへ返すため、公開する場合は必ずOAuth認証を有効にしてください。
-- `auth.env`、AnkiWeb認証情報、OAuth DB、AnkiコレクションDBはGitへコミットしないでください。
-- MCPサーバー自体はloopbackで待ち受け、HTTPS化と外部公開はTailscale Funnelやリバースプロキシ側で行う構成を推奨します。
-- 許可Hostと許可Originは、実際に使う公開URLとMCPクライアントに合わせて最小限にしてください。
-- OAuthクライアントを増やした場合は、不要になったクライアントやrefresh tokenを定期的に整理してください。
-
-## 開発
-
-依存関係の同期：
-
-```bash
-uv sync --dev
-```
-
-テスト：
-
-```bash
-uv run pytest -v
-```
-
-ローカルでサーバーを直接起動する場合は、先に `auth.env` を読み込んでください。
-
-```bash
-set -a
-. ~/.config/anki-mcp/auth.env
-set +a
-uv run python server.py
-```
+| `server.py` | MCPツール・HTTPサーバー・定期同期スレッド |
+| `oauth_provider.py` | OAuth 2.1 プロバイダー（PKCE / DCR / SQLite永続化） |
+| `sync_worker.py` | 一方向定期同期・書き込みトランザクション（ロールバック付き）・`.env` 自動ログイン |
+| `anki_ops.py` | Anki公式ライブラリベースの読み取り／書き込み操作群 |
+| `validators.py` | 3段階バリデーション（Error / Warning） |
+| `snapshot.py` | SQLite Online Backup APIによるスナップショット分離 |
+| `Dockerfile` / `docker-compose.yaml` | Docker実行構成 |
+| `scripts/upgrade.sh` / `.github/workflows/upgrade-anki.yml` | テスト付き `anki` アップグレード自動化 |

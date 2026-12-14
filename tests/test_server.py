@@ -184,11 +184,15 @@ def test_oauth_metadata_all_five_well_known_and_unauthenticated_401(tmp_path: Pa
                     assert asm.status_code == 200, asm_path
                     asm_json = asm.json()
                     assert asm_json["issuer"] == TEST_BASE_URL
-                    assert asm_json["scopes_supported"] == ["anki:read"]
+                    assert asm_json["scopes_supported"] == ["anki:read", "anki:write"]
                     assert asm_json["code_challenge_methods_supported"] == ["S256"]
                     assert "none" in asm_json["token_endpoint_auth_methods_supported"]
                     assert "registration_endpoint" in asm_json
                     assert "revocation_endpoint" in asm_json
+
+                hz = await client.get("/healthz")
+                assert hz.status_code == 200
+                assert hz.json()["ok"] is True
 
                 unauth = await client.post(
                     "/mcp",
@@ -330,16 +334,41 @@ def test_public_pkce_client_chatgpt_claude_antigravity_tools_and_security(tmp_pa
                 tools_payload = _parse_mcp_payload(stale_resp)
                 tools = tools_payload["result"]["tools"]
                 tool_names = {t["name"] for t in tools}
-                assert tool_names == {
+                read_only_tools = {
                     "get_anki_status",
                     "get_study_activity",
                     "get_trouble_cards",
                     "search_cards",
                     "search",
                     "fetch",
+                    "list_decks",
+                    "get_deck_config",
+                    "list_notetypes",
+                    "get_note",
+                    "list_tags",
+                    "retrieve_media_file",
+                    "export_apkg",
                 }
+                write_tools = {
+                    "create_deck",
+                    "add_notes",
+                    "update_note",
+                    "delete_notes",
+                    "move_cards",
+                    "set_card_state",
+                    "update_tags",
+                    "store_media_file",
+                    "delete_media_file",
+                    "import_apkg",
+                }
+                assert tool_names == read_only_tools | write_tools
                 for t in tools:
-                    assert t["annotations"]["readOnlyHint"] is True, t
+                    if t["name"] in read_only_tools:
+                        assert t["annotations"]["readOnlyHint"] is True, t
+                    else:
+                        assert t["annotations"]["readOnlyHint"] is False, t
+                        if t["name"] in {"delete_notes", "delete_media_file"}:
+                            assert t["annotations"]["destructiveHint"] is True, t
 
                 s_resp = await client.post(
                     "/mcp",
@@ -714,6 +743,8 @@ def test_full_oauth_pkce_mcp_call_google_refresh_and_revoke(tmp_path: Path) -> N
                 login_get = await client.get(f"/login?req={req_id}")
                 assert login_get.status_code == 200
                 assert "form-action" not in login_get.headers.get("content-security-policy", "")
+                first_submit = re.search(r'<button\s+type="submit"\s+name="action"\s+value="([^"]+)"', login_get.text)
+                assert first_submit is not None and first_submit.group(1) == "approve"
                 m = re.search(r'name="csrf_token"\s+value="([^"]+)"', login_get.text)
                 assert m is not None
                 csrf_token = m.group(1)
