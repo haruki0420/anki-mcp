@@ -122,7 +122,9 @@ DESTRUCTIVE_ANNOTATIONS = ToolAnnotations(
     open_world_hint=False,
 )
 
-VALID_SCOPES = ["anki:read", "anki:write", "claudeai", "openid", "profile", "offline_access"]
+# Single-scope model: authentication grants full access (read and write).
+# "anki:read" is kept as the scope name so existing tokens stay valid.
+VALID_SCOPES = ["anki:read", "claudeai", "openid", "profile", "offline_access"]
 
 _AUTH_LOGGER = logging.getLogger("anki-mcp.oauth")
 
@@ -1566,7 +1568,7 @@ def build_http_app(
     prm_payload = {
         "resource": eff_resource,
         "authorization_servers": [eff_issuer],
-        "scopes_supported": ["anki:read", "anki:write"],
+        "scopes_supported": ["anki:read"],
         "bearer_methods_supported": ["header"],
     }
     asm_payload = {
@@ -1575,7 +1577,7 @@ def build_http_app(
         "token_endpoint": f"{eff_issuer}{TOKEN_PATH}",
         "registration_endpoint": f"{eff_issuer}{REGISTRATION_PATH}",
         "revocation_endpoint": f"{eff_issuer}{REVOCATION_PATH}",
-        "scopes_supported": ["anki:read", "anki:write"],
+        "scopes_supported": ["anki:read"],
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "token_endpoint_auth_methods_supported": [

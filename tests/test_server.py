@@ -184,7 +184,7 @@ def test_oauth_metadata_all_five_well_known_and_unauthenticated_401(tmp_path: Pa
                     assert asm.status_code == 200, asm_path
                     asm_json = asm.json()
                     assert asm_json["issuer"] == TEST_BASE_URL
-                    assert asm_json["scopes_supported"] == ["anki:read", "anki:write"]
+                    assert asm_json["scopes_supported"] == ["anki:read"]
                     assert asm_json["code_challenge_methods_supported"] == ["S256"]
                     assert "none" in asm_json["token_endpoint_auth_methods_supported"]
                     assert "registration_endpoint" in asm_json

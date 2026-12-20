@@ -204,6 +204,8 @@ class SQLiteOAuthProvider(
         scopes: list[str] = []
         for s in raw_scopes or []:
             s_clean = s.strip()
+            if s_clean == "anki:write":
+                continue  # legacy scope, folded into the single full-access scope
             if s_clean and s_clean not in scopes:
                 scopes.append(s_clean)
         for req_scope in self.default_scopes:
