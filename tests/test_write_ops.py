@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+os.environ.setdefault("ANKI_MCP_STRICT_NOTETYPES", "例題カード,例題カード（穴埋め）")
 import base64
 import json
 import sqlite3

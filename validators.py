@@ -22,7 +22,7 @@ LATEX_MATH_HINT_RE = re.compile(
 CURRENCY_SPAN_RE = re.compile(r"^\d+(?:[.,]\d+)?(?:\s+(?:to|or|and|-|〜|~)\s+\d*)?$", re.IGNORECASE)
 DIGIT_RE = re.compile(r"\d")
 
-DEFAULT_STRICT_NOTETYPES = ("例題カード", "例題カード（穴埋め）")
+DEFAULT_STRICT_NOTETYPES: tuple[str, ...] = ()  # set via ANKI_MCP_STRICT_NOTETYPES
 DEFAULT_ALLOWED_SUBJECTS = (
     "数学",
     "英語",

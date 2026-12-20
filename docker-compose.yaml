@@ -17,6 +17,6 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
-      - "${HOST_ANKI_SYNC_DIR:-/home/youruser/anki-sync}:/data/anki-sync"
-      - "${HOST_ANKI_OAUTH_DIR:-/home/youruser/.local/share/anki-mcp}:/data/oauth"
-      - "${HOST_ANKI_CACHE_DIR:-/home/youruser/.cache/anki-mcp}:/data/cache"
+      - "${HOST_ANKI_SYNC_DIR:-${HOME}/anki-sync}:/data/anki-sync"
+      - "${HOST_ANKI_OAUTH_DIR:-${HOME}/.local/share/anki-mcp}:/data/oauth"
+      - "${HOST_ANKI_CACHE_DIR:-${HOME}/.cache/anki-mcp}:/data/cache"

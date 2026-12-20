@@ -11,7 +11,7 @@ Streamable HTTP + OAuth 2.1認証に対応し、ChatGPT・Claude・Gemini・Open
   - 書き込みツール実行時のみ、排他ロック（`sync.lock`）下で **ローカルDB一時退避 → 事前同期 → 変更適用 → 事後同期 → スナップショット更新** を実行します。
   - `FULL_UPLOAD` は一切実行せず、バリデーション違反・事後同期エラー・フル同期要求が発生した場合は**即座に退避DBへロールバック**します。
 - **3段階バリデーション + `dry_run`**
-  - **拒否（Error）**：存在しないデッキ/ノートタイプ/フィールド、空の主フィールド、Cloze記法欠落、危険なHTML、重複ノート、専用ノートタイプ（`例題カード` 等）での `出典` 空欄・`科目` 不正、数学/理科カードでの `$...$` / `$$...$$` 記法（Anki標準のMathJax `\(...\)` / `\[...\]` を強制）、削除時の `confirm=true` 未指定。
+  - **拒否（Error）**：存在しないデッキ/ノートタイプ/フィールド、空の主フィールド、Cloze記法欠落、危険なHTML、重複ノート、`ANKI_MCP_STRICT_NOTETYPES` で指定した専用ノートタイプでの `出典` 空欄・`科目` 不正、数学/理科カードでの `$...$` / `$$...$$` 記法（Anki標準のMathJax `\(...\)` / `\[...\]` を強制）、削除時の `confirm=true` 未指定。
   - **警告（Warning）**：長文フィールド（300文字超）、既存英語デッキ（LEAP/Vintage等）との類似候補、番号の無い緩い出典。
   - **事前検証（`dry_run=true`）**：全書き込みツールでDB変更・同期をせずに検証結果とプレビューを確認可能。
 - **`.env` ハイブリッドログイン**
@@ -89,6 +89,40 @@ curl -s http://127.0.0.1:8787/healthz
 
 コンテナは `127.0.0.1:8787` のみで待ち受けるため、既存の Tailscale Funnel やリバースプロキシをそのまま接続できます。
 認証は単一スコープ（`anki:read`）で、ログインできれば読み書き全権限です。
+
+### 3. Tailscale Funnel で公開する（参考）
+
+ChatGPTやClaude等の外部MCPクライアントから接続する場合は、HTTPSで到達できる
+公開URLが必要です。Tailscale Funnelを使うと、ポート開放なしで
+`127.0.0.1:8787` をインターネットに公開できます。
+
+前提: Tailscale管理コンソールでMagicDNSとHTTPS Certificatesを有効化し、
+Funnelの利用を許可しておきます（tailnetのポリシーで `funnel` 属性が必要）。
+
+```bash
+# 8443番でFunnel公開（バックグラウンドで永続化）
+tailscale funnel --bg --https=8443 http://127.0.0.1:8787
+
+# 状態確認
+tailscale funnel status
+
+# 公開停止
+tailscale funnel --https=8443 off
+```
+
+公開URLは `https://<マシン名>.<tailnet名>.ts.net:8443` になります。
+これを `.env` の `ANKI_MCP_ISSUER_URL` に、`/mcp` を付けたものを
+`ANKI_MCP_RESOURCE_URL` に設定し、`ANKI_MCP_ALLOWED_HOSTS` /
+`ANKI_MCP_ALLOWED_ORIGINS` にも同じホストを含めてから
+`docker compose up -d` で再作成してください。
+
+MCPクライアント側には `https://<マシン名>.<tailnet名>.ts.net:8443/mcp`
+を登録します。接続時にOAuthログイン画面が出るので、
+`ANKI_MCP_PASSWORD` に設定したパスワードを入力してください。
+
+Funnelで公開されるのはこのコンテナだけです。ログイン試行には
+レート制限がかかりますが、パスワードは長くランダムなものにしてください。
+tailnet内だけで使う場合は `tailscale serve` でも構いません。
 
 ## テストと更新
 
