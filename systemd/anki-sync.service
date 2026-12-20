@@ -1,9 +1,0 @@
-[Unit]
-Description=AnkiWeb One-Way Sync and Snapshot Worker
-After=network-online.target
-
-[Service]
-Type=oneshot
-WorkingDirectory=%h/anki-mcp
-Environment=ANKI_SYNC_DIR=%h/anki-sync
-ExecStart=%h/.local/bin/uv run --project %h/anki-mcp python %h/anki-mcp/sync_worker.py
