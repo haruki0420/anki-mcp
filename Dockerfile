@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:slim AS build
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
@@ -10,9 +10,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --frozen --no-dev
+# No lockfile: resolve latest dependencies at build time, then gate on tests.
+COPY pyproject.toml ./
+RUN uv sync
 
+COPY server.py oauth_provider.py snapshot.py sync_worker.py anki_ops.py validators.py set_password.py ./
+COPY tests ./tests
+RUN .venv/bin/python -m pytest -q && uv sync --no-dev
+
+FROM python:slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/tmp
+
+WORKDIR /app
+
+COPY --from=build /app/.venv /app/.venv
 COPY server.py oauth_provider.py snapshot.py sync_worker.py anki_ops.py validators.py set_password.py ./
 
 RUN mkdir -p /data/anki-sync /data/oauth /data/cache && \

@@ -1726,6 +1726,12 @@ def main() -> None:
         level=logging.INFO,
         format="%(levelname)s:%(name)s:%(message)s",
     )
+    import platform
+    from importlib.metadata import version as _pkg_version
+    logging.getLogger(__name__).info(
+        "anki-mcp starting: python=%s anki=%s mcp=%s",
+        platform.python_version(), _pkg_version("anki"), _pkg_version("mcp"),
+    )
     mcp_path = os.environ.get("MCP_PATH", "/mcp")
     host = os.environ.get("MCP_HOST", "127.0.0.1")
     port = int(os.environ.get("MCP_PORT", "8787"))

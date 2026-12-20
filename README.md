@@ -17,9 +17,9 @@ Streamable HTTP + OAuth 2.1認証に対応し、ChatGPT・Claude・Gemini・Open
 - **`.env` ハイブリッドログイン**
   - 通常時は発行済み `auth.json`（`hkey`）を使用。
   - 初回起動時（`auth.json` 未作成）または認証切れ時のみ、`.env` の `ANKIWEB_USER` / `ANKIWEB_PASSWORD` で自動ログインして `auth.json` を再発行します。
-- **Docker Compose 常駐 & 自動アップグレード対応**
+- **Docker Compose 常駐**
   - 1コンテナで MCP HTTP サーバー（`/mcp`、`/healthz`）と5分定期一方向同期を完結。
-  - `uv.lock` 固定ビルド＋週次 GitHub Actions（`.github/workflows/upgrade-anki.yml`）およびローカル用 `./scripts/upgrade.sh` でテスト通過後に安全に `anki` ライブラリを更新。
+  - ロックファイルなし。ビルド時に Python と依存（`anki` 含む）の最新版を解決し、テスト通過後にのみイメージを作成する。
 
 ## 公開ツール
 
@@ -74,14 +74,15 @@ curl -s http://127.0.0.1:8787/healthz
 
 コンテナは `127.0.0.1:8787` のみで待ち受けるため、既存の Tailscale Funnel やリバースプロキシをそのまま接続できます。
 
-## テストと `anki` ライブラリの更新
+## テストと更新
 
 ```bash
 # テスト実行
 uv run pytest -v
 
-# anki ライブラリをテスト通過後に安全に更新・再ビルド
-./scripts/upgrade.sh
+# 最新の Python / 依存で再ビルド（ビルド時にテスト実行）
+docker compose build --pull
+docker compose up -d
 ```
 
 ## 主なファイル
@@ -95,4 +96,3 @@ uv run pytest -v
 | `validators.py` | 3段階バリデーション（Error / Warning） |
 | `snapshot.py` | SQLite Online Backup APIによるスナップショット分離 |
 | `Dockerfile` / `docker-compose.yaml` | Docker実行構成 |
-| `scripts/upgrade.sh` / `.github/workflows/upgrade-anki.yml` | テスト付き `anki` アップグレード自動化 |

@@ -8,6 +8,8 @@ wheels/
 
 # Virtual environments & caches
 .venv/
+uv.lock
+.python-version
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
