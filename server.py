@@ -74,7 +74,6 @@ from oauth_provider import (
     MAX_CLIENT_NAME_LEN,
     LoginRateLimiter,
     SQLiteOAuthProvider,
-    verify_password,
 )
 from snapshot import (
     open_anki_collection_copy,
@@ -405,7 +404,7 @@ def create_mcp_server(
     *,
     issuer_url: str | None = None,
     resource_url: str | None = None,
-    password_hash: str | None = None,
+    password: str | None = None,
     oauth_db_path: Path | None = None,
     snapshot_path: Path | None = None,
     status_path: Path | None = None,
@@ -420,11 +419,9 @@ def create_mcp_server(
     eff_resource = (
         resource_url or os.environ.get("ANKI_MCP_RESOURCE_URL", f"{eff_issuer}/mcp")
     ).rstrip("/")
-    eff_pw_hash = (
-        password_hash
-        if password_hash is not None
-        else os.environ.get("ANKI_MCP_PASSWORD_HASH", "")
-    ).strip()
+    eff_password = (
+        password if password is not None else os.environ.get("ANKI_MCP_PASSWORD", "")
+    )
     eff_oauth_db = oauth_db_path or DEFAULT_OAUTH_DB_PATH
     eff_snapshot = snapshot_path or DEFAULT_SNAPSHOT_PATH
     eff_status = status_path or DEFAULT_STATUS_PATH
@@ -683,9 +680,7 @@ def create_mcp_server(
                 headers=_SECURITY_HEADERS,
             )
 
-        pw_ok = bool(eff_pw_hash) and await asyncio.to_thread(
-            verify_password, password, eff_pw_hash
-        )
+        pw_ok = bool(eff_password) and hmac.compare_digest(password, eff_password)
         if not pw_ok:
             rate_limiter.record_failure(client_key)
             invalidated = await asyncio.to_thread(

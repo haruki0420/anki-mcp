@@ -23,7 +23,6 @@ _ROOT = Path(__file__).resolve().parent.parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from oauth_provider import hash_password  # noqa: E402
 from server import build_http_app, create_mcp_server  # noqa: E402
 from snapshot import create_snapshot  # noqa: E402
 from sync_worker import run_sync  # noqa: E402
@@ -67,7 +66,7 @@ def _make_app(tmp_path: Path, password: str = "correct-horse-battery-staple"):
     mcp = create_mcp_server(
         issuer_url=TEST_BASE_URL,
         resource_url=TEST_RESOURCE_URL,
-        password_hash=hash_password(password),
+        password=password,
         oauth_db_path=tmp_path / "oauth.sqlite3",
         snapshot_path=snap_path,
         status_path=status_path,
@@ -1021,7 +1020,7 @@ def test_search_cards_syntax_error_and_trouble_cards_deck_filter_beyond_500(tmp_
     mcp = create_mcp_server(
         issuer_url=TEST_BASE_URL,
         resource_url=TEST_RESOURCE_URL,
-        password_hash=hash_password(password),
+        password=password,
         oauth_db_path=tmp_path / "oauth.sqlite3",
         snapshot_path=snap_path,
         status_path=status_path,

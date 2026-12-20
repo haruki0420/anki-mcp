@@ -55,6 +55,10 @@ Streamable HTTP + OAuth 2.1認証に対応し、ChatGPT・Claude・Gemini・Open
 
 ## Docker での起動手順
 
+認証情報はすべて `.env` に平文で書きます（権限600、Git管理外）。
+コンテナはマウントとポートを限定してあるため、`.env` を読める時点で
+ホスト側が侵害されており、ハッシュ化で守れるものはありません。
+
 ### 1. `.env` を作成する
 
 ```bash
@@ -62,7 +66,18 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-`.env` に公開URL、OAuthパスワードハッシュ（`uv run python set_password.py` で生成）、必要に応じて `ANKIWEB_USER` / `ANKIWEB_PASSWORD` を設定します。
+`.env` に以下を設定します。
+
+| 項目 | 内容 |
+| --- | --- |
+| `ANKI_MCP_ISSUER_URL` / `ANKI_MCP_RESOURCE_URL` | 公開URL（例: Tailscale Funnel の `https://<host>.ts.net:8443` とその `/mcp`） |
+| `ANKI_MCP_PASSWORD` | OAuthログイン用パスワード（平文、シングルクォートで囲む） |
+| `ANKI_MCP_ALLOWED_HOSTS` / `ANKI_MCP_ALLOWED_ORIGINS` | 公開ホスト名と接続元オリジン |
+| `ANKIWEB_USER` / `ANKIWEB_PASSWORD` | AnkiWebのメールアドレスとパスワード（`auth.json` が無い初回や hkey 失効時の自動ログイン用） |
+
+パスワード変更は `.env` の `ANKI_MCP_PASSWORD` を書き換えるか、
+`uv run python set_password.py` で `.env` に書き込んでから
+`docker compose up -d` でコンテナを再作成します。
 
 ### 2. ビルドして起動する
 
@@ -73,6 +88,7 @@ curl -s http://127.0.0.1:8787/healthz
 ```
 
 コンテナは `127.0.0.1:8787` のみで待ち受けるため、既存の Tailscale Funnel やリバースプロキシをそのまま接続できます。
+認証は単一スコープ（`anki:read`）で、ログインできれば読み書き全権限です。
 
 ## テストと更新
 

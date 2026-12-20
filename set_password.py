@@ -5,9 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-from oauth_provider import hash_password
-
-AUTH_ENV = Path(os.environ.get("ANKI_MCP_AUTH_ENV", str(Path.home() / ".config" / "anki-mcp" / "auth.env")))
+ENV_FILE = Path(os.environ.get("ANKI_MCP_ENV_FILE", str(Path(__file__).parent / ".env")))
 
 
 def main() -> int:
@@ -19,24 +17,27 @@ def main() -> int:
     if len(pw1) < 12:
         print("Error: password must be at least 12 characters.", file=sys.stderr)
         return 1
+    if "'" in pw1 or "\n" in pw1:
+        print("Error: password must not contain a single quote or newline.", file=sys.stderr)
+        return 1
 
-    new_hash = hash_password(pw1)
-    AUTH_ENV.parent.mkdir(parents=True, exist_ok=True)
-    lines = AUTH_ENV.read_text(encoding="utf-8").splitlines() if AUTH_ENV.exists() else []
+    lines = ENV_FILE.read_text(encoding="utf-8").splitlines() if ENV_FILE.exists() else []
     updated: list[str] = []
     replaced = False
     for line in lines:
-        if line.startswith("ANKI_MCP_PASSWORD_HASH="):
-            updated.append(f"ANKI_MCP_PASSWORD_HASH={new_hash}")
-            replaced = True
+        if line.startswith("ANKI_MCP_PASSWORD=") or line.startswith("ANKI_MCP_PASSWORD_HASH="):
+            if not replaced:
+                updated.append(f"ANKI_MCP_PASSWORD='{pw1}'")
+                replaced = True
         else:
             updated.append(line)
     if not replaced:
-        updated.append(f"ANKI_MCP_PASSWORD_HASH={new_hash}")
+        updated.append(f"ANKI_MCP_PASSWORD='{pw1}'")
 
-    AUTH_ENV.write_text("\n".join(updated) + "\n", encoding="utf-8")
-    os.chmod(AUTH_ENV, 0o600)
-    print("Updated ANKI_MCP_PASSWORD_HASH in", AUTH_ENV)
+    ENV_FILE.write_text("\n".join(updated) + "\n", encoding="utf-8")
+    os.chmod(ENV_FILE, 0o600)
+    print("Updated ANKI_MCP_PASSWORD in", ENV_FILE)
+    print("Recreate the container to apply: docker compose up -d")
     return 0
 
 

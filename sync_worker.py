@@ -79,7 +79,7 @@ def _is_conflict_or_fullsync_error(exc: Exception) -> bool:
 def _sanitize_error(msg: str) -> str:
     """Strip any credential values that might appear in exception text."""
     text = str(msg or "")[:300]
-    for env_key in ("ANKIWEB_PASSWORD", "ANKI_MCP_PASSWORD_HASH"):
+    for env_key in ("ANKIWEB_PASSWORD", "ANKI_MCP_PASSWORD"):
         secret = os.environ.get(env_key, "")
         if secret and secret in text:
             text = text.replace(secret, "[REDACTED]")

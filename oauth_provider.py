@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import hmac
 import json
 import logging
 import os
@@ -42,27 +41,6 @@ UNUSED_CLIENT_TTL_SEC = 24 * 3600
 MAX_CLIENT_NAME_LEN = 120
 MAX_PENDING_LOGIN_FAILURES = 5
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
-
-def hash_password(password: str) -> str:
-    """Hash a password with scrypt using a random 16-byte salt."""
-    salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
-    return f"scrypt${salt.hex()}${digest.hex()}"
-
-
-def verify_password(password: str, stored_hash: str) -> bool:
-    """Verify a password against a scrypt$salt$digest string in constant time."""
-    try:
-        parts = stored_hash.strip().split("$")
-        if len(parts) != 3 or parts[0] != "scrypt":
-            return False
-        salt = bytes.fromhex(parts[1])
-        expected = bytes.fromhex(parts[2])
-        actual = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=len(expected))
-        return hmac.compare_digest(actual, expected)
-    except Exception:
-        return False
 
 
 def _sha256(value: str) -> str:
